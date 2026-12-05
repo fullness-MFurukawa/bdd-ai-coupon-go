@@ -19,9 +19,15 @@
 | クーポン | エンティティ | `Coupon` | `NewCoupon(CouponCode, Money, Money, ExpirationDate)` | 識別子は券種コード。ポインタ `*Coupon` で扱う。引数の名前は `couponCode`、`minimumPurchaseAmount`、`maximumDiscountAmount`、`expirationDate` |
 | 買い物かご | エンティティ | `Cart` | `NewCart(Money, MembershipRank)` | ポインタ `*Cart` で扱う。引数の名前は `totalAmount`、`membershipRank` |
 | 割引計算 | ドメインサービス | `DiscountCalculationService` | `NewDiscountCalculationService()` | ポインタ `*DiscountCalculationService` で扱う |
-| クーポンを適用する | メソッド | `DiscountCalculationService` | `Apply(*Coupon, *Cart, time.Time)` | 戻り値は `CouponApplicationResult`、引数の名前は `coupon`、`cart`、`now`、ステップ定義はこれを呼び出す |
+| クーポンを適用する | メソッド | `DiscountCalculationService` | `Apply(*Coupon, *Cart, time.Time)` | 戻り値は `CouponApplicationResult`、引数の名前は `coupon`、`cart`、`now`、ステップ定義はこれを呼び出す。判定は有効期限、最低購入金額の順に行い、両方を満たさない場合は有効期限切れのメッセージを返す。適用できない場合は `NewFailedCouponApplicationResult` で生成した結果を返す。適用できる場合の割引額の計算は現時点では実装せず、`panic("未実装")` のままとする |
 | クーポンが使えるか | メソッド | `DiscountCalculationService` | `CanApply(*Coupon, *Cart, time.Time)` | 戻り値は `bool`、引数の名前は `coupon`、`cart`、`now` |
 | 業務ルール違反 | エラー | `DomainError` | `NewDomainError(string)`、`WrapDomainError(string, error)`、`Error()`、`Unwrap()` | `error` インタフェースを実装する。値オブジェクトやエンティティの制約に反する値を渡された場合に、`*DomainError` を `error` として返す。原因となるエラーを包む場合は `WrapDomainError` を使用し、`Unwrap` で原因を返す |
+| 金額が他の金額より少ないか | メソッド | `Money` | `IsLessThan(Money)` | 戻り値は `bool`、引数の名前は `other` |
+| 指定した日が有効期限内か | メソッド | `ExpirationDate` | `IsValidOn(time.Time)` | 当日まで有効。引数の日付が有効期限の日付以前であれば `true`。引数の名前は `date`、時刻は無視する |
+| 最低購入金額を満たすか | メソッド | `Coupon` | `IsSatisfiedBy(Money)` | 引数は購入金額で、名前は `totalAmount`。購入金額が最低購入金額以上であれば `true` |
+| クーポンが有効期限内か | メソッド | `Coupon` | `IsValidOn(time.Time)` | 引数の名前は `now`。`ExpirationDate.IsValidOn` に委譲する |
+| 最低購入金額未満のエラーメッセージ | 文言 | `DiscountCalculationService` | | 「{最低購入金額} 円以上のお買い上げでご利用いただけます」。金額は最低購入金額から生成し、3桁ごとにカンマで区切る。書式は非公開の定数 `minimumPurchaseAmountErrorFormat` とし、`fmt.Sprintf` で金額を埋め込む。カンマの挿入は非公開の関数 `formatWithComma(amount int64) string` で行う |
+| 有効期限切れのエラーメッセージ | 文言 | `DiscountCalculationService` | | 「このクーポンは有効期限が切れています」。非公開の定数 `expiredErrorMessage` とする |
 | 券種コード | フィールド | `Coupon` | `couponCode`、`CouponCode()` | 型は `CouponCode` |
 | 最低購入金額 | フィールド | `Coupon` | `minimumPurchaseAmount`、`MinimumPurchaseAmount()` | 型は `Money` |
 | 割引上限額 | フィールド | `Coupon` | `maximumDiscountAmount`、`MaximumDiscountAmount()` | 型は `Money` |
@@ -71,6 +77,34 @@
 
 `.feature` で「かつ」と記述されたステップは、直前のステップと同じ種別（`ctx.Given` または `ctx.Then`）で
 登録します。金額は `(\d+)` で受け取り、`int` の引数とします。`Money` への変換はステップ定義の中で行います。
+
+### ステップ定義が保持する状態
+
+背景の各ステップで受け取った値は `CouponSteps` のフィールドに保持し、「もし」のステップで `Coupon` と `Cart` を
+生成します。`InitializeScenario` は godog がシナリオごとに呼び出すため、その中で生成した `CouponSteps` と
+ドメインサービスの値が別のシナリオに持ち越されることはありません。
+
+| 用語 | フィールド | 型 | 設定するステップ |
+|---|---|---|---|
+| 券種コード | `couponCode` | `model.CouponCode` | クーポン "([^"]*)" が存在する |
+| 最低購入金額 | `minimumPurchaseAmount` | `model.Money` | クーポン "([^"]*)" の最低購入金額は (\d+) 円である |
+| 割引上限額 | `maximumDiscountAmount` | `model.Money` | クーポン "([^"]*)" の割引上限額は (\d+) 円である |
+| 有効期限 | `expirationDate` | `model.ExpirationDate` | クーポン "([^"]*)" の有効期限は "([^"]*)" である |
+| ポイントの換算率のポイント数 | `pointRatePoints` | `int` | ポイントは (\d+) ポイントを (\d+) 円として計算する |
+| ポイントの換算率の金額 | `pointRateYen` | `int` | ポイントは (\d+) ポイントを (\d+) 円として計算する |
+| 現在日時 | `now` | `time.Time` | 現在日時は "([^"]*)" である |
+| 会員ランク | `membershipRank` | `model.MembershipRank` | 会員ランクは "([^"]*)" である |
+| 購入金額 | `totalAmount` | `model.Money` | カートの購入金額は (\d+) 円である |
+| 適用結果 | `result` | `model.CouponApplicationResult` | クーポン "([^"]*)" を適用する |
+| 割引計算 | `service` | `*service.DiscountCalculationService` | `InitializeScenario` で生成する |
+
+文字列から `time.Time` への変換はステップ定義で `time.Parse` を使って行います。`.feature` の書式は、日付が
+`2006-01-02`、日時が `2006-01-02 15:04:05` のレイアウトに対応し、レイアウトはそれぞれ
+非公開の定数 `dateLayout`、`dateTimeLayout` として定義します。
+タイムゾーンは `time.UTC` とします。
+
+背景の「割引額の端数は切り捨てる」「ポイントは (\d+) ポイントを (\d+) 円として計算する」「ポイントを利用しない」は
+今回の判定に関わらないため、受け取った値がある場合はフィールドに保持するだけとし、判定には使用しません。
 
 ## 補足
 

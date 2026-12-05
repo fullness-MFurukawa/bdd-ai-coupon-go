@@ -10,17 +10,17 @@ type Cart struct {
 // totalAmount は購入金額、membershipRank は会員ランクを表す。
 // 戻り値は生成した買い物かごである。
 func NewCart(totalAmount Money, membershipRank MembershipRank) *Cart {
-	panic("未実装")
+	return &Cart{totalAmount: totalAmount, membershipRank: membershipRank}
 }
 
 // TotalAmount は購入金額を返す。
 // 戻り値は購入金額である。
 func (c *Cart) TotalAmount() Money {
-	panic("未実装")
+	return c.totalAmount
 }
 
 // MembershipRank は会員ランクを返す。
 // 戻り値は会員ランクである。
 func (c *Cart) MembershipRank() MembershipRank {
-	panic("未実装")
+	return c.membershipRank
 }

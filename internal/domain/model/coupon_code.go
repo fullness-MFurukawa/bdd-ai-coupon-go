@@ -9,11 +9,11 @@ type CouponCode struct {
 // value は券種コードの値を表す。
 // 戻り値は生成した券種コードと、業務上の制約に反する値が渡された場合の *DomainError である。
 func NewCouponCode(value string) (CouponCode, error) {
-	panic("未実装")
+	return CouponCode{value: value}, nil
 }
 
 // Value は券種コードの値を返す。
 // 戻り値は券種コードの値である。
 func (c CouponCode) Value() string {
-	panic("未実装")
+	return c.value
 }

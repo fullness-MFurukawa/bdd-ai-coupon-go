@@ -1,5 +1,7 @@
 package model
 
+import "fmt"
+
 // MembershipRank は会員ランクを表す。
 // 取りうる値は General・Gold・Platinum の3つに限られる。
 type MembershipRank struct {
@@ -19,11 +21,16 @@ var Platinum = MembershipRank{displayName: "プラチナ"}
 // displayName は会員ランクの名称（一般・ゴールド・プラチナ）を表す。
 // 戻り値は該当する会員ランクと、該当する会員ランクが無い場合の *DomainError である。
 func MembershipRankOf(displayName string) (MembershipRank, error) {
-	panic("未実装")
+	for _, rank := range []MembershipRank{General, Gold, Platinum} {
+		if rank.displayName == displayName {
+			return rank, nil
+		}
+	}
+	return MembershipRank{}, NewDomainError(fmt.Sprintf("該当する会員ランクがありません: %q", displayName))
 }
 
 // DisplayName は会員ランクの名称を返す。
 // 戻り値は会員ランクの名称（一般・ゴールド・プラチナ）である。
 func (r MembershipRank) DisplayName() string {
-	panic("未実装")
+	return r.displayName
 }

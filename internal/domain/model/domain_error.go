@@ -11,24 +11,27 @@ type DomainError struct {
 // message はエラーのメッセージを表す。
 // 戻り値は生成した業務ルール違反である。
 func NewDomainError(message string) *DomainError {
-	panic("未実装")
+	return &DomainError{message: message}
 }
 
 // WrapDomainError は原因となるエラーを包んだ業務ルール違反を生成する。
 // message はエラーのメッセージ、cause は原因となるエラーを表す。
 // 戻り値は生成した業務ルール違反である。
 func WrapDomainError(message string, cause error) *DomainError {
-	panic("未実装")
+	return &DomainError{message: message, cause: cause}
 }
 
 // Error はエラーのメッセージを返す。error インタフェースを実装する。
 // 戻り値はエラーのメッセージである。
 func (e *DomainError) Error() string {
-	panic("未実装")
+	if e.cause == nil {
+		return e.message
+	}
+	return e.message + ": " + e.cause.Error()
 }
 
 // Unwrap は原因となるエラーを返す。
 // 戻り値は原因となるエラーであり、包んでいない場合は nil である。
 func (e *DomainError) Unwrap() error {
-	panic("未実装")
+	return e.cause
 }
