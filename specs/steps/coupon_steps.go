@@ -22,12 +22,15 @@ type CouponSteps struct {
 	minimumPurchaseAmount model.Money                         // 最低購入金額
 	maximumDiscountAmount model.Money                         // 割引上限額
 	expirationDate        model.ExpirationDate                // 有効期限
-	pointRatePoints       int                                 // ポイントの換算率のポイント数
-	pointRateYen          int                                 // ポイントの換算率の金額
+	pointRate             model.PointRate                     // ポイントの換算率
 	now                   time.Time                           // 現在日時
 	membershipRank        model.MembershipRank                // 会員ランク
 	totalAmount           model.Money                         // 購入金額
 	result                model.CouponApplicationResult       // 適用結果
+	coupon                *model.Coupon                       // クーポン
+	cart                  *model.Cart                         // 買い物かご
+	pointUsageResult      model.PointUsageResult              // ポイントの利用結果
+	errorMessage          string                              // 表示されたエラーメッセージ
 	service               *service.DiscountCalculationService // 割引計算
 }
 
@@ -46,13 +49,27 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Given(`^ポイントを利用しない$`, s.PointsAreNotUsed)
 	ctx.Given(`^会員ランクは "([^"]*)" である$`, s.MembershipRankIs)
 	ctx.Given(`^カートの購入金額は (\d+) 円である$`, s.CartTotalAmountIs)
+	ctx.Given(`^ポイントを (\d+) ポイント利用する$`, s.UsePoints)
+	ctx.Given(`^ポイントによる値引き額は (\d+) 円である$`, s.PointDiscountAmountIs)
+	ctx.Given(`^支払金額は (\d+) 円である$`, s.PaymentAmountIs)
+	ctx.Given(`^クーポン "([^"]*)" を適用済みである$`, s.CouponIsApplied)
 
 	ctx.When(`^クーポン "([^"]*)" を適用する$`, s.ApplyCoupon)
+	ctx.When(`^クーポン "([^"]*)" を解除する$`, s.CancelCoupon)
+	ctx.When(`^ポイントを (\d+) ポイント利用する$`, s.UsePoints)
 
 	ctx.Then(`^クーポンの適用は失敗する$`, s.CouponApplicationFails)
+	ctx.Then(`^クーポンの適用は成功する$`, s.CouponApplicationSucceeds)
 	ctx.Then(`^エラーメッセージ "([^"]*)" が表示される$`, s.ErrorMessageIsShown)
 	ctx.Then(`^割引額は (\d+) 円である$`, s.DiscountAmountIs)
 	ctx.Then(`^支払金額は (\d+) 円である$`, s.PaymentAmountIs)
+	ctx.Then(`^適用された割引率は (\d+) パーセントである$`, s.AppliedDiscountRateIs)
+	ctx.Then(`^割引上限が適用される$`, s.MaximumDiscountIsApplied)
+	ctx.Then(`^ポイントの利用は解除される$`, s.PointUsageIsCancelled)
+	ctx.Then(`^利用ポイントは (\d+) ポイントである$`, s.UsedPointsIs)
+	ctx.Then(`^ポイントによる値引き額は (\d+) 円である$`, s.PointDiscountAmountIs)
+	ctx.Then(`^ポイントの利用は失敗する$`, s.PointUsageFails)
+	ctx.Then(`^ポイントの利用は成功する$`, s.PointUsageSucceeds)
 }
 
 // CouponExists は、クーポンが存在する状況を準備する。
@@ -113,8 +130,11 @@ func (s *CouponSteps) DiscountFractionIsTruncated() error {
 // points はポイント数、yen はそのポイント数に相当する金額（円）を表す。
 // 戻り値は準備に失敗した場合のエラーである。
 func (s *CouponSteps) PointRateIs(points int, yen int) error {
-	s.pointRatePoints = points
-	s.pointRateYen = yen
+	rate, err := model.NewPointRate(int64(points), int64(yen))
+	if err != nil {
+		return err
+	}
+	s.pointRate = rate
 	return nil
 }
 
@@ -164,10 +184,68 @@ func (s *CouponSteps) CartTotalAmountIs(totalAmount int) error {
 // couponCode は適用するクーポンの券種コードを表す。
 // 戻り値は操作に失敗した場合のエラーである。
 func (s *CouponSteps) ApplyCoupon(couponCode string) error {
-	coupon := model.NewCoupon(s.couponCode, s.minimumPurchaseAmount, s.maximumDiscountAmount, s.expirationDate)
-	cart := model.NewCart(s.totalAmount, s.membershipRank)
-	s.result = s.service.Apply(coupon, cart, s.now)
+	result, err := s.service.Apply(s.prepareCoupon(), s.prepareCart(), s.now)
+	if err != nil {
+		return err
+	}
+	s.result = result
+	s.errorMessage = result.ErrorMessage()
 	return nil
+}
+
+// CouponIsApplied は、クーポンを適用済みの状況を準備する。
+// couponCode は適用済みのクーポンの券種コードを表す。
+// 戻り値は準備に失敗した場合のエラーであり、クーポンを適用できなかった場合も含む。
+func (s *CouponSteps) CouponIsApplied(couponCode string) error {
+	if err := s.ApplyCoupon(couponCode); err != nil {
+		return err
+	}
+	if !s.result.Successful() {
+		return fmt.Errorf("クーポンを適用済みの状況を準備できません: %q", s.result.ErrorMessage())
+	}
+	return nil
+}
+
+// CancelCoupon は、クーポンを解除する。
+// couponCode は解除するクーポンの券種コードを表す。
+// 戻り値は操作に失敗した場合のエラーである。
+func (s *CouponSteps) CancelCoupon(couponCode string) error {
+	return s.service.Cancel(s.prepareCart())
+}
+
+// UsePoints は、ポイントを利用する。前提とならばの両方で用いる。
+// points は利用するポイント数を表す。
+// 戻り値は操作に失敗した場合のエラーである。
+func (s *CouponSteps) UsePoints(points int) error {
+	usedPoints, err := model.NewPoints(int64(points))
+	if err != nil {
+		return err
+	}
+	result, err := s.service.UsePoints(s.prepareCart(), usedPoints, s.pointRate)
+	if err != nil {
+		return err
+	}
+	s.pointUsageResult = result
+	s.errorMessage = result.ErrorMessage()
+	return nil
+}
+
+// prepareCoupon は、背景で保持した値からクーポンを生成する。生成済みの場合はそのクーポンを返す。
+// 戻り値はクーポンである。
+func (s *CouponSteps) prepareCoupon() *model.Coupon {
+	if s.coupon == nil {
+		s.coupon = model.NewCoupon(s.couponCode, s.minimumPurchaseAmount, s.maximumDiscountAmount, s.expirationDate)
+	}
+	return s.coupon
+}
+
+// prepareCart は、前提で保持した値から買い物かごを生成する。生成済みの場合はその買い物かごを返す。
+// 戻り値は買い物かごである。
+func (s *CouponSteps) prepareCart() *model.Cart {
+	if s.cart == nil {
+		s.cart = model.NewCart(s.totalAmount, s.membershipRank)
+	}
+	return s.cart
 }
 
 // CouponApplicationFails は、クーポンの適用が失敗したことを検証する。
@@ -183,8 +261,8 @@ func (s *CouponSteps) CouponApplicationFails() error {
 // errorMessage は期待するエラーメッセージを表す。
 // 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
 func (s *CouponSteps) ErrorMessageIsShown(errorMessage string) error {
-	if s.result.ErrorMessage() != errorMessage {
-		return fmt.Errorf("エラーメッセージ: 期待した値 %q、実際の値 %q", errorMessage, s.result.ErrorMessage())
+	if s.errorMessage != errorMessage {
+		return fmt.Errorf("エラーメッセージ: 期待した値 %q、実際の値 %q", errorMessage, s.errorMessage)
 	}
 	return nil
 }
@@ -193,18 +271,100 @@ func (s *CouponSteps) ErrorMessageIsShown(errorMessage string) error {
 // discountAmount は期待する割引額（円）を表す。
 // 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
 func (s *CouponSteps) DiscountAmountIs(discountAmount int) error {
-	if s.result.DiscountAmount().Amount() != int64(discountAmount) {
-		return fmt.Errorf("割引額: 期待した値 %d 円、実際の値 %d 円", discountAmount, s.result.DiscountAmount().Amount())
+	actual := s.prepareCart().DiscountAmount().Amount()
+	if actual != int64(discountAmount) {
+		return fmt.Errorf("割引額: 期待した値 %d 円、実際の値 %d 円", discountAmount, actual)
 	}
 	return nil
 }
 
-// PaymentAmountIs は、支払金額を検証する。
+// PaymentAmountIs は、支払金額を検証する。前提とならばの両方で用いる。
 // paymentAmount は期待する支払金額（円）を表す。
 // 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
 func (s *CouponSteps) PaymentAmountIs(paymentAmount int) error {
-	if s.result.PaymentAmount().Amount() != int64(paymentAmount) {
-		return fmt.Errorf("支払金額: 期待した値 %d 円、実際の値 %d 円", paymentAmount, s.result.PaymentAmount().Amount())
+	actual := s.prepareCart().PaymentAmount().Amount()
+	if actual != int64(paymentAmount) {
+		return fmt.Errorf("支払金額: 期待した値 %d 円、実際の値 %d 円", paymentAmount, actual)
+	}
+	return nil
+}
+
+// CouponApplicationSucceeds は、クーポンの適用が成功したことを検証する。
+// 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
+func (s *CouponSteps) CouponApplicationSucceeds() error {
+	if !s.result.Successful() {
+		return fmt.Errorf("適用結果の成否: 期待した値 %t、実際の値 %t（エラーメッセージ %q）",
+			true, s.result.Successful(), s.result.ErrorMessage())
+	}
+	return nil
+}
+
+// AppliedDiscountRateIs は、適用された割引率を検証する。
+// appliedDiscountRate は期待する割引率（パーセント）を表す。
+// 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
+func (s *CouponSteps) AppliedDiscountRateIs(appliedDiscountRate int) error {
+	actual := s.result.AppliedDiscountRate().Percent()
+	if actual != int64(appliedDiscountRate) {
+		return fmt.Errorf("適用された割引率: 期待した値 %d パーセント、実際の値 %d パーセント", appliedDiscountRate, actual)
+	}
+	return nil
+}
+
+// MaximumDiscountIsApplied は、割引上限が適用されたことを検証する。
+// 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
+func (s *CouponSteps) MaximumDiscountIsApplied() error {
+	if !s.result.MaximumDiscountApplied() {
+		return fmt.Errorf("割引上限が適用されたか: 期待した値 %t、実際の値 %t", true, s.result.MaximumDiscountApplied())
+	}
+	return nil
+}
+
+// PointUsageIsCancelled は、ポイントの利用が解除されたことを検証する。
+// 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
+func (s *CouponSteps) PointUsageIsCancelled() error {
+	if !s.result.PointUsageCancelled() {
+		return fmt.Errorf("ポイントの利用が解除されたか: 期待した値 %t、実際の値 %t", true, s.result.PointUsageCancelled())
+	}
+	return nil
+}
+
+// UsedPointsIs は、利用ポイントを検証する。
+// usedPoints は期待する利用ポイントを表す。
+// 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
+func (s *CouponSteps) UsedPointsIs(usedPoints int) error {
+	actual := s.prepareCart().UsedPoints().Value()
+	if actual != int64(usedPoints) {
+		return fmt.Errorf("利用ポイント: 期待した値 %d ポイント、実際の値 %d ポイント", usedPoints, actual)
+	}
+	return nil
+}
+
+// PointDiscountAmountIs は、ポイントによる値引き額を検証する。前提とならばの両方で用いる。
+// pointDiscountAmount は期待するポイントによる値引き額（円）を表す。
+// 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
+func (s *CouponSteps) PointDiscountAmountIs(pointDiscountAmount int) error {
+	actual := s.prepareCart().PointDiscountAmount().Amount()
+	if actual != int64(pointDiscountAmount) {
+		return fmt.Errorf("ポイントによる値引き額: 期待した値 %d 円、実際の値 %d 円", pointDiscountAmount, actual)
+	}
+	return nil
+}
+
+// PointUsageFails は、ポイントの利用が失敗したことを検証する。
+// 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
+func (s *CouponSteps) PointUsageFails() error {
+	if s.pointUsageResult.Successful() {
+		return fmt.Errorf("ポイントの利用結果の成否: 期待した値 %t、実際の値 %t", false, s.pointUsageResult.Successful())
+	}
+	return nil
+}
+
+// PointUsageSucceeds は、ポイントの利用が成功したことを検証する。
+// 戻り値は検証に失敗した場合の、期待した値と実際の値を含むエラーである。
+func (s *CouponSteps) PointUsageSucceeds() error {
+	if !s.pointUsageResult.Successful() {
+		return fmt.Errorf("ポイントの利用結果の成否: 期待した値 %t、実際の値 %t（エラーメッセージ %q）",
+			true, s.pointUsageResult.Successful(), s.pointUsageResult.ErrorMessage())
 	}
 	return nil
 }
