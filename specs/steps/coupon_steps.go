@@ -213,7 +213,7 @@ func (s *CouponSteps) CancelCoupon(couponCode string) error {
 	return s.service.Cancel(s.prepareCart())
 }
 
-// UsePoints は、ポイントを利用する。前提とならばの両方で用いる。
+// UsePoints は、ポイントを利用する。前提ともしの両方で用いる。
 // points は利用するポイント数を表す。
 // 戻り値は操作に失敗した場合のエラーである。
 func (s *CouponSteps) UsePoints(points int) error {
